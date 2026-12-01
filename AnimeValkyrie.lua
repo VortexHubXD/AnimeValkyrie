@@ -1035,10 +1035,11 @@ local function start()
 		autoBossDesc = { "เกิดทุก 30 นาที เฉพาะแมพที่ปลดล็อกแล้ว", "Every 30 minutes, in maps you have unlocked" },
 		result = { "ผลลัพธ์", "Result" },
 		mode = { "โหมด", "Mode" },
+		modeDesc = { "เลือกได้หลายรายการ ตัวบนมาก่อน ติดคูลดาวน์จะไปตัวถัดไป", "Pick several: the higher one goes first, one on cooldown is skipped" },
 		autoRaid = { "ลงเรด / ดันเจี้ยนอัตโนมัติ", "Auto Raid / Dungeon" },
-		autoRaidDesc = { "สร้างปาร์ตี้ เริ่ม แล้วตี สำคัญกว่าเควสและฟาร์ม", "Creates a party, starts it and fights; has priority over quest and farm" },
+		autoRaidDesc = { "เริ่ม ตี และกด Return ตอนจบ สำคัญกว่าเควสและฟาร์ม", "Starts, fights and presses Return at the end; comes before quest and farm" },
 		autoRetry = { "เล่นซ้ำอัตโนมัติ", "Auto Retry" },
-		autoRetryDesc = { "โหวตเล่นอีกรอบเมื่อจบ", "Votes to play again when a run ends" },
+		autoRetryDesc = { "เกมมีให้เฉพาะ Event และไม่เล่นซ้ำถ้ารายการบนกว่าพร้อมแล้ว", "Events only; no retry when a mode higher in the list is ready" },
 		private = { "ปาร์ตี้ส่วนตัว", "Private party" },
 		privateDesc = { "คนอื่นเข้าปาร์ตี้ไม่ได้", "Strangers cannot join your party" },
 		summon = { "สุ่มตัวละคร", "Summon" },
@@ -1084,6 +1085,7 @@ local function start()
 		nextRun = { "เดี๋ยวเริ่ม %s รอบต่อไป", "Next %s in a moment" },
 		starting = { "กำลังเริ่ม %s", "Starting %s" },
 		startFailed = { "เริ่ม %s ไม่ได้ 3 ครั้ง ปิดการลงเรดอัตโนมัติแล้ว", "Could not start %s three times, Auto Raid turned off" },
+		startSkipped = { "เริ่ม %s ไม่ได้ 3 ครั้ง พัก 5 นาที ไปตัวอื่นก่อน", "Could not start %s three times, skipping it for 5 minutes" },
 		fight = { "%s: ด่าน %s/%s เหลือศัตรู %s", "%s: stage %s/%s, %s enemies left" },
 		waitingChar = { "รอตัวละคร", "Waiting for your character" },
 		inInstance = { "อยู่ในด่าน: เปิดลงเรดหรือฟาร์มอัตโนมัติเพื่อให้ตี", "In an instance: turn on Auto Raid or Auto Farm to fight here" },
@@ -1185,7 +1187,7 @@ local function start()
 	local Options = {
 		Targets = {},
 		Distance = 5,
-		InstanceId = nil,
+		InstanceIds = {},
 		BannerId = nil,
 		KeepYen = 0,
 		Code = "",
@@ -1306,7 +1308,7 @@ local function start()
 			InstanceById[def.ID] = entry
 		end
 	end
-	Options.InstanceId = InstanceLabels[1] and InstanceByLabel[InstanceLabels[1]].id
+	Options.InstanceIds = InstanceLabels[1] and { InstanceByLabel[InstanceLabels[1]].id } or {}
 
 	local BannerList, BannerById = {}, {}
 	for id, data in pairs(Game.Banners.GetAllBanners()) do
@@ -1743,7 +1745,7 @@ local function start()
 	end
 
 
-	local Auto = { NextTry = 0, Fails = 0 }
+	local Auto = { NextTry = 0, Fails = 0, FailsId = nil, Blocked = {}, CurrentId = nil, RetryUntil = 0, ResultAt = nil, PressedAt = 0 }
 
 	local function myParty()
 		local folder = Game.ServerConfig:FindFirstChild("Party")
@@ -1843,18 +1845,72 @@ local function start()
 		end
 	end
 
+	local function usable(instanceId)
+		local choice = InstanceById[instanceId]
+		return choice ~= nil
+			and os.clock() >= (Auto.Blocked[instanceId] or 0)
+			and Game.Instances:IsUnlocked(choice.def, Game.Store.Get("UnlockedMaps"))
+	end
+
+	local function nextInstance()
+		local waiting, shortest, locked = nil, math.huge, nil
+		for _, id in ipairs(Options.InstanceIds) do
+			if usable(id) then
+				local left = cooldownLeft(id)
+				if left <= 0 then
+					return InstanceById[id]
+				end
+				if left < shortest then
+					waiting, shortest = InstanceById[id], left
+				end
+			elseif InstanceById[id] and not Game.Instances:IsUnlocked(InstanceById[id].def, Game.Store.Get("UnlockedMaps")) then
+				locked = locked or InstanceById[id]
+			end
+		end
+		return nil, waiting, shortest, locked
+	end
+
+	local function startFailedFor(choice)
+		if Auto.FailsId ~= choice.id then
+			Auto.FailsId, Auto.Fails = choice.id, 0
+		end
+		Auto.Fails += 1
+		Auto.NextTry = os.clock() + 12
+		if Auto.Fails < 3 then
+			return
+		end
+		Auto.Fails = 0
+		Auto.Blocked[choice.id] = os.clock() + 300
+		for _, id in ipairs(Options.InstanceIds) do
+			if usable(id) then
+				notify(t("startSkipped", choice.name))
+				return
+			end
+		end
+		table.clear(Auto.Blocked)
+		turnOff("Instance")
+		notify(t("startFailed", choice.name))
+	end
+
 	local function instanceStep(party)
-		local choice = InstanceById[Options.InstanceId]
-		if not choice or not Game.Instances:IsUnlocked(choice.def, Game.Store.Get("UnlockedMaps")) then
-			instanceStatus(choice and say("locked", choice.name) or say("pickOne"))
-			return false
+		local choice, waiting, left, locked = nextInstance()
+		local ownLobby = party ~= nil
+			and party:GetAttribute("Owner") == LocalPlayer.UserId
+			and not party:GetAttribute("Start")
+
+		if ownLobby then
+			local lobbyId = party:GetAttribute("InstanceID")
+			if lobbyId and cooldownLeft(lobbyId) > 0 then
+				leaveLobby()
+				return choice ~= nil
+			end
 		end
 
-		local cooling = cooldownLeft(choice.id)
-		if cooling > 0 then
-			instanceStatus(say("cooldown", choice.name, cooling // 60, cooling % 60))
-			if party and party:GetAttribute("InstanceID") == choice.id then
-				leaveLobby()
+		if not choice then
+			if waiting then
+				instanceStatus(say("cooldown", waiting.name, left // 60, left % 60))
+			else
+				instanceStatus(locked and say("locked", locked.name) or say("pickOne"))
 			end
 			return false
 		end
@@ -1870,7 +1926,7 @@ local function start()
 		end
 
 		Combat.Reset()
-		if os.clock() < Auto.NextTry then
+		if os.clock() < Auto.NextTry or os.clock() < Auto.RetryUntil then
 			Status.Main = say("nextRun", choice.name)
 			return true
 		end
@@ -1882,20 +1938,53 @@ local function start()
 		else
 			leaveLobby()
 			if instanceWanted() then
-				Auto.Fails += 1
-				Auto.NextTry = os.clock() + 12
-				if Auto.Fails >= 3 then
-					Auto.Fails = 0
-					turnOff("Instance")
-					notify(t("startFailed", choice.name))
-				end
+				startFailedFor(choice)
 			end
 		end
 		return true
 	end
 
+	local function returnButton()
+		local gui = LocalPlayer:FindFirstChild("PlayerGui")
+		local screen = gui and gui:FindFirstChild("GameResult")
+		local container = screen and screen:FindFirstChild("Container")
+		if not container or not container.Visible then
+			return nil
+		end
+		local content = container:FindFirstChild("Content")
+		return content and content:FindFirstChild("ReturnButton")
+	end
+
+	local function pressButton(button)
+		if type(firesignal) == "function" then
+			pcall(firesignal, button.Activated)
+		elseif type(getconnections) == "function" then
+			pcall(function()
+				for _, connection in ipairs(getconnections(button.Activated)) do
+					connection:Fire()
+				end
+			end)
+		end
+	end
+
+	function Auto.ReturnStep()
+		local button = State.Instance and returnButton()
+		if not button then
+			Auto.ResultAt = nil
+			return 0.5
+		end
+		Auto.ResultAt = Auto.ResultAt or os.clock()
+		if os.clock() - Auto.ResultAt >= 3 and os.clock() >= Auto.RetryUntil and os.clock() - Auto.PressedAt >= 3 then
+			Auto.PressedAt = os.clock()
+			pressButton(button)
+		end
+		return 0.5
+	end
+
 	local function fightInstance(party)
 		local id = tostring(party:GetAttribute("InstanceID"))
+		Auto.CurrentId = id
+		Auto.NextTry = os.clock() + 5
 		local prefix = id .. "/"
 		local enemy = Combat.Pick(function(enemyId)
 			return string.sub(enemyId, 1, #prefix) == prefix
@@ -2414,11 +2503,20 @@ local function start()
 
 	local votedFor = nil
 	onUnload(Game.Packets.Party.packets.RetryState.listen(function(info)
-		if not instanceWanted() or not info.Open or info.Voted or votedFor == info.EndsAt then
+		if not info.Open then
+			Auto.RetryUntil = 0
+			return
+		end
+		if not instanceWanted() or info.Voted or votedFor == info.EndsAt then
 			return
 		end
 		votedFor = info.EndsAt
-		Game.Packets.Party.packets.RetryVote.send({ Yes = State.Retry })
+		local ready = nextInstance()
+		local again = State.Retry and (ready == nil or ready.id == Auto.CurrentId)
+		if again then
+			Auto.RetryUntil = os.clock() + math.max(0, info.EndsAt - workspace:GetServerTimeNow()) + 5
+		end
+		Game.Packets.Party.packets.RetryVote.send({ Yes = again })
 	end))
 
 	onUnload(Game.Packets.Party.packets.GameResult.listen(function(result)
@@ -2456,6 +2554,10 @@ local function start()
 			value = State[name],
 			callback = function(value)
 				State[name] = value
+				if value and name == "Instance" then
+					Auto.Fails = 0
+					table.clear(Auto.Blocked)
+				end
 				if not value and (name == "Farm" or name == "Quest" or name == "Boss" or name == "Instance") then
 					Combat.Reset()
 				end
@@ -2721,14 +2823,18 @@ local function start()
 	local raidSection = RaidPage.Section(say("tabRaid"), "castle", "#bf5af2")
 	addDropdown(raidSection, {
 		items = InstanceLabels,
-		value = InstanceLabels[1],
-		callback = function(label)
-			if InstanceByLabel[label] then
-				Options.InstanceId = InstanceByLabel[label].id
-				Auto.Fails = 0
+		value = { InstanceLabels[1] },
+		multi = true,
+		callback = function(selected)
+			local ids = {}
+			for _, label in ipairs(selected) do
+				table.insert(ids, InstanceByLabel[label].id)
 			end
+			Options.InstanceIds = ids
+			Auto.Fails = 0
+			table.clear(Auto.Blocked)
 		end,
-	}, "mode")
+	}, "mode", "modeDesc")
 	addToggle(raidSection, "Instance", "autoRaid", "autoRaidDesc")
 	addToggle(raidSection, "Retry", "autoRetry", "autoRetryDesc")
 	addToggle(raidSection, "Private", "private", "privateDesc")
@@ -2873,6 +2979,7 @@ local function start()
 
 	loop(Stars.Step)
 	loop(Sell.Step)
+	loop(Auto.ReturnStep)
 
 	loop(function()
 		if State.Claim then
