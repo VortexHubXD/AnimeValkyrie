@@ -1144,6 +1144,26 @@ local function start()
 		claim = { "รับ", "Claim" },
 		use = { "ใช้", "Use" },
 		close = { "ปิด", "Close" },
+		secGear = { "สลับ Loadout ตอนบอสใกล้ตาย", "Boss finisher loadout" },
+		luckSwap = { "สลับเป็นชุด Luck", "Swap to Luck loadout" },
+		luckSwapDesc = { "บอสเลือดถึงที่ตั้งไว้จะใส่ชุด Luck แล้วสลับกลับหลังบอสตาย เซฟ Loadout ทั้งสองชุดในเกมก่อน", "Puts the Luck loadout on when a boss is low and swaps back after it dies. Save both loadouts in the game first" },
+		luckPercent = { "สลับเมื่อบอสเหลือเลือด", "Swap when boss health is" },
+		luckSlot = { "ชุด Luck", "Luck loadout" },
+		mainSlot = { "ชุดฟาร์มปกติ", "Normal loadout" },
+		loadoutPart = { "สลับส่วนไหน", "What to swap" },
+		loadoutPartDesc = { "All = ตัวละครกับเครื่องแต่งตัว, Units = ตัวละครอย่างเดียว", "All = units and cosmetics, Units = units only" },
+		loadoutOn = { "ใส่ Loadout %d แล้ว", "Loadout %d is on" },
+		equipPaused = { "พัก Auto Equip Best ไว้ระหว่างใส่ชุด Luck", "Auto Equip Best waits while the Luck loadout is on" },
+		loadoutFail = { "สลับ Loadout %d ไม่ได้: %s", "Could not load loadout %d: %s" },
+		leaveStage = { "ดันเจี้ยน: ออกหลังผ่านด่านที่", "Dungeon: leave after stage" },
+		leaveStageDesc = { "ใส่เลขด่าน เว้นว่างหรือ 0 = ฟาร์มจนจบ ใช้ตอนเปิดลงเรด/ดันเจี้ยนอัตโนมัติ", "Stage number; empty or 0 plays it to the end. Needs Auto Raid / Dungeon on" },
+		leaving = { "ผ่าน %d ด่านแล้ว กำลังออก", "%d stages cleared, leaving" },
+		loadingRun = { "กำลังโหลดด่าน", "Loading into the run" },
+		rewardLine = { "ของที่ได้ %d รายการ, RewardPercent %s", "%d drops, RewardPercent %s" },
+		saveConfig = { "จำการตั้งค่า", "Save settings" },
+		saveConfigDesc = { "เซฟเองในเครื่อง รันใหม่ค่ากลับมา (ยกเว้นขายอัตโนมัติและสุ่มอัตโนมัติที่ต้องเปิดเอง)", "Saved on this device and restored next run (Auto Sell and Auto Summon always start off)" },
+		saveUnsupported = { "ตัวรันนี้เขียนไฟล์ไม่ได้ เลยจำการตั้งค่าไม่ได้", "This executor cannot write files, so settings are not saved" },
+		saveFailed = { "เซฟการตั้งค่าไม่ได้", "Could not save the settings" },
 	}
 
 	local Language = "th"
@@ -1182,6 +1202,7 @@ local function start()
 		UnitWarp = true,
 		Claim = false,
 		AntiAfk = true,
+		LuckSwap = false,
 	}
 
 	local Options = {
@@ -1191,6 +1212,11 @@ local function start()
 		BannerId = nil,
 		KeepYen = 0,
 		Code = "",
+		LuckPercent = 5,
+		LuckSlot = 2,
+		MainSlot = 1,
+		LoadoutPart = "All",
+		LeaveStage = 0,
 	}
 
 	local Status = { Main = say("idle"), Instance = say("-"), Summon = say("off"), Claim = say("off"), Sell = say("sellNone") }
@@ -1337,6 +1363,90 @@ local function start()
 	table.sort(MainQuests, function(a, b)
 		return a.Order < b.Order
 	end)
+
+
+	local Save = {
+		Folder = "VortexHub/AnimeValkyrie",
+		Path = "VortexHub/AnimeValkyrie/" .. LocalPlayer.UserId .. ".json",
+		Enabled = true,
+		Last = nil,
+		Data = nil,
+		Switches = { "Farm", "Quest", "Boss", "Instance", "Retry", "Private", "BossFirst", "SkipCutscene", "UnitWarp", "Claim", "AntiAfk", "LuckSwap" },
+		Supported = type(writefile) == "function"
+			and type(readfile) == "function"
+			and type(isfile) == "function"
+			and type(isfolder) == "function"
+			and type(makefolder) == "function",
+	}
+
+	if Save.Supported then
+		pcall(function()
+			if isfile(Save.Path) then
+				local data = game:GetService("HttpService"):JSONDecode(readfile(Save.Path))
+				if type(data) == "table" then
+					Save.Enabled = data.Enabled ~= false
+					Save.Data = Save.Enabled and data or nil
+				end
+			end
+		end)
+	end
+
+	local function list(value)
+		return type(value) == "table" and value or {}
+	end
+
+	function Save.Apply()
+		local data = Save.Data
+		if not data then
+			return
+		end
+		if data.Language == "en" or data.Language == "th" then
+			Language = data.Language
+		end
+		local switches = list(data.Switches)
+		for _, name in ipairs(Save.Switches) do
+			if type(switches[name]) == "boolean" then
+				State[name] = switches[name]
+			end
+		end
+		local saved = list(data.Options)
+		if MapById[saved.World] then
+			Options.World = saved.World
+			Options.Targets = {}
+			for _, id in ipairs(list(saved.Targets)) do
+				if EnemyData[id] and EnemyData[id].MapID == saved.World then
+					table.insert(Options.Targets, id)
+				end
+			end
+		end
+		if type(saved.InstanceIds) == "table" then
+			Options.InstanceIds = {}
+			for _, id in ipairs(saved.InstanceIds) do
+				if InstanceById[id] then
+					table.insert(Options.InstanceIds, id)
+				end
+			end
+		end
+		if BannerById[saved.BannerId] then
+			Options.BannerId = saved.BannerId
+		end
+		local function number(key, low, high)
+			local value = saved[key]
+			if type(value) == "number" and value >= low and value <= high then
+				Options[key] = math.floor(value)
+			end
+		end
+		number("KeepYen", 0, 1e15)
+		number("LuckPercent", 1, 90)
+		number("LuckSlot", 1, 10)
+		number("MainSlot", 1, 10)
+		number("LeaveStage", 0, 100000)
+		if saved.LoadoutPart == "All" or saved.LoadoutPart == "Units" then
+			Options.LoadoutPart = saved.LoadoutPart
+		end
+	end
+
+	Save.Apply()
 
 
 	local function character()
@@ -1746,6 +1856,8 @@ local function start()
 
 
 	local Auto = { NextTry = 0, Fails = 0, FailsId = nil, Blocked = {}, CurrentId = nil, RetryUntil = 0, ResultAt = nil, PressedAt = 0 }
+	Auto.LeftAt = 0
+	Auto.Played = setmetatable({}, { __mode = "k" })
 
 	local function myParty()
 		local folder = Game.ServerConfig:FindFirstChild("Party")
@@ -1818,17 +1930,16 @@ local function start()
 				break
 			end
 		end
-		if not party:GetAttribute("Start") then
-			return false
-		end
-		return waitFor(function()
-			return party.Parent ~= nil and party:GetAttribute("Playing")
-		end, 25) ~= nil
+		return party:GetAttribute("Start") == true
 	end
 
 	local function leaveLobby()
 		local party = myParty()
-		if party and party:GetAttribute("Owner") == LocalPlayer.UserId and not party:GetAttribute("Playing") then
+		if party
+			and party:GetAttribute("Owner") == LocalPlayer.UserId
+			and not party:GetAttribute("Start")
+			and not party:GetAttribute("Playing")
+		then
 			Game.Packets.Party.packets.LeavePartyRequest.send()
 		end
 	end
@@ -1985,6 +2096,20 @@ local function start()
 		local id = tostring(party:GetAttribute("InstanceID"))
 		Auto.CurrentId = id
 		Auto.NextTry = os.clock() + 5
+		local limit = Options.LeaveStage
+		if State.Instance
+			and limit > 0
+			and party:GetAttribute("Gamemode") == "Dungeon"
+			and (party:GetAttribute("StagesCleared") or 0) >= limit
+		then
+			Combat.Reset()
+			Status.Main = say("leaving", limit)
+			if os.clock() - Auto.LeftAt >= 5 then
+				Auto.LeftAt = os.clock()
+				Game.Packets.Party.packets.LeavePartyRequest.send()
+			end
+			return
+		end
 		local prefix = id .. "/"
 		local enemy = Combat.Pick(function(enemyId)
 			return string.sub(enemyId, 1, #prefix) == prefix
@@ -2003,6 +2128,90 @@ local function start()
 			tostring(party:GetAttribute("RemainingEnemies") or "?")
 		)
 	end
+
+
+	local Gear = { Luck = false, Pending = false, LowAt = -math.huge, RetryAt = 0, Fails = 0 }
+
+	Gear.Ready = pcall(function()
+		assert(Game.Packets.Loadout.queries.Load.invoke)
+	end)
+
+	function Gear.Low(part)
+		if not part or part.Parent ~= Game.EnemyFolder or part:GetAttribute("IsDead") then
+			return false
+		end
+		local id = part:GetAttribute("EnemyID")
+		if not id or not (id == Game.WorldBoss.EnemyID or isBoss(id)) then
+			return false
+		end
+		local health, maxHealth = healthOf(part), part:GetAttribute("MaxHealth")
+		return type(maxHealth) == "number"
+			and maxHealth > 0
+			and health > 0
+			and health <= maxHealth * Options.LuckPercent / 100
+	end
+
+	function Gear.Step()
+		if not Gear.Ready then
+			return 5
+		end
+		local fighting = (State.Farm or State.Quest or State.Boss or State.Instance) and character() ~= nil
+		if State.LuckSwap and fighting and Gear.Low(Combat.Target) then
+			Gear.LowAt = os.clock()
+		end
+		local want = State.LuckSwap and Options.LuckSlot ~= Options.MainSlot and os.clock() - Gear.LowAt < 3
+		if want == Gear.Luck or os.clock() < Gear.RetryAt then
+			return 0.1
+		end
+		local slot = want and Options.LuckSlot or Options.MainSlot
+		Gear.Pending = want
+		local result = invoke(Game.Packets.Loadout.queries.Load, { Index = slot, Part = Options.LoadoutPart })
+		Gear.Pending = false
+		if result and result.success then
+			Gear.Luck, Gear.Fails = want, 0
+			Gear.RetryAt = os.clock() + 0.5
+			Combat.Triggered = false
+			Combat.HealthAt = os.clock()
+			notify(t("loadoutOn", slot))
+			return 0.1
+		end
+		Gear.Fails += 1
+		Gear.RetryAt = os.clock() + 2
+		if Gear.Fails >= 3 then
+			Gear.Fails = 0
+			notify(t("loadoutFail", slot, tostring(result and result.message or t("noAnswer"))))
+			if want then
+				Gear.RetryAt = os.clock() + 30
+			else
+				Gear.Luck = false
+			end
+		end
+		return 0.1
+	end
+
+	pcall(function()
+		local query = Game.Packets.WaifuStorage.queries.EquipBest
+		local original = query.invoke
+		local function hold(...)
+			if Gear.Luck or Gear.Pending then
+				return { success = false, message = t("equipPaused") }
+			end
+			return original(...)
+		end
+		query.invoke = hold
+		onUnload(function()
+			if query.invoke == hold then
+				query.invoke = original
+			end
+		end)
+	end)
+
+	onUnload(function()
+		if Gear.Luck or Gear.Pending then
+			Gear.Luck = false
+			task.spawn(pcall, Game.Packets.Loadout.queries.Load.invoke, { Index = Options.MainSlot, Part = Options.LoadoutPart })
+		end
+	end)
 
 
 	local Stars = { Mine = {}, State = {}, SentAt = {}, Pending = {}, Refused = 0, Active = false }
@@ -2136,6 +2345,86 @@ local function start()
 	end
 	Sell.ProtectReset()
 
+	if Save.Data then
+		local function fill(target, names)
+			if type(names) ~= "table" then
+				return
+			end
+			table.clear(target)
+			for _, name in ipairs(names) do
+				if type(name) == "string" then
+					target[name] = true
+				end
+			end
+		end
+		local saved = list(Save.Data.Sell)
+		for _, section in ipairs({ "Rarity", "Status", "Trait" }) do
+			fill(Sell.Pick[section], saved[section])
+		end
+		fill(Sell.Protect, saved.Protect)
+	end
+
+	function Save.Encode()
+		local function names(set)
+			local out = {}
+			for name in pairs(set) do
+				table.insert(out, name)
+			end
+			table.sort(out)
+			return out
+		end
+		local switches = {}
+		for _, name in ipairs(Save.Switches) do
+			switches[name] = State[name]
+		end
+		local options = {}
+		for _, key in ipairs({ "World", "Targets", "InstanceIds", "BannerId", "KeepYen", "LuckPercent", "LuckSlot", "MainSlot", "LoadoutPart", "LeaveStage" }) do
+			options[key] = Options[key]
+		end
+		return game:GetService("HttpService"):JSONEncode({
+			Version = 1,
+			Enabled = Save.Enabled,
+			Language = Language,
+			Switches = switches,
+			Options = options,
+			Sell = {
+				Rarity = names(Sell.Pick.Rarity),
+				Status = names(Sell.Pick.Status),
+				Trait = names(Sell.Pick.Trait),
+				Protect = names(Sell.Protect),
+			},
+		})
+	end
+
+	function Save.Write(body)
+		local ok, err = pcall(function()
+			for _, folder in ipairs({ "VortexHub", Save.Folder }) do
+				if not isfolder(folder) then
+					makefolder(folder)
+				end
+			end
+			writefile(Save.Path, body)
+		end)
+		if not ok then
+			warn("[AnimeValkyrie] save: " .. tostring(err))
+			if not Save.Failed then
+				Save.Failed = true
+				notify(t("saveFailed"))
+			end
+		end
+	end
+
+	function Save.Step()
+		if Save.Supported and Save.Enabled then
+			local body = Save.Encode()
+			if body ~= Save.Last then
+				Save.Last = body
+				Save.Write(body)
+			end
+		end
+		return 2
+	end
+
 	function Sell.Allowed(unit)
 		if unit.Equipped or unit.Locked or Game.SkinStorage.IsSkin(unit) then
 			return false
@@ -2241,6 +2530,7 @@ local function start()
 
 		local party = myParty()
 		if party and party:GetAttribute("Playing") then
+			Auto.Played[party] = true
 			if State.Instance or State.Farm then
 				fightInstance(party)
 			else
@@ -2248,6 +2538,16 @@ local function start()
 				Status.Main = say("inInstance")
 			end
 			return
+		end
+		if party and party:GetAttribute("Start") and not Auto.Played[party] then
+			if Auto.Loading ~= party then
+				Auto.Loading, Auto.LoadingAt = party, os.clock()
+			end
+			if os.clock() - Auto.LoadingAt < 90 then
+				Combat.Reset()
+				Status.Main = say("loadingRun")
+				return
+			end
 		end
 		if State.Boss and bossStep() then
 			return
@@ -2422,7 +2722,7 @@ local function start()
 		Rejoin.send = enabled and function() end or originalRejoin
 	end
 
-	setAntiAfk(true)
+	setAntiAfk(State.AntiAfk)
 	onUnload(function()
 		Rejoin.send = originalRejoin
 	end)
@@ -2520,12 +2820,22 @@ local function start()
 	end))
 
 	onUnload(Game.Packets.Party.packets.GameResult.listen(function(result)
-		Auto.LastRun = say(
+		local first = say(
 			"lastRun",
 			tostring(result.Gamemode),
 			tostring(result.State),
 			tostring(result.Stage or "-")
 		)
+		local drops = 0
+		for _, player in ipairs(result.Players or {}) do
+			if player.UserId == LocalPlayer.UserId then
+				drops = #(player.Drops or {})
+			end
+		end
+		local second = say("rewardLine", drops, tostring(result.RewardPercent or "-"))
+		Auto.LastRun = function()
+			return first() .. "\n" .. second()
+		end
 		Status.Instance = Auto.LastRun
 	end))
 
@@ -2770,9 +3080,22 @@ local function start()
 	local enemyList, enemyByTitle = enemyItems(Options.World)
 	local enemyDropdown = nil
 
+	local worldValue = worldList[1]
+	for _, item in ipairs(worldList) do
+		if worldByTitle[item.Title] == Options.World then
+			worldValue = item
+		end
+	end
+	local enemyValue = {}
+	for _, item in ipairs(enemyList) do
+		if table.find(Options.Targets, enemyByTitle[item.Title]) then
+			table.insert(enemyValue, item)
+		end
+	end
+
 	local worldDropdown = addDropdown(farmSection, {
 		items = worldList,
-		value = worldList[1],
+		value = worldValue,
 		callback = function(item)
 			local mapId = worldByTitle[item.Title]
 			if not mapId or mapId == Options.World then
@@ -2790,7 +3113,7 @@ local function start()
 
 	enemyDropdown = addDropdown(farmSection, {
 		items = enemyList,
-		value = { enemyList[1] },
+		value = enemyValue,
 		multi = true,
 		callback = function(selected)
 			local targets = {}
@@ -2818,12 +3141,53 @@ local function start()
 	addToggle(autoSection, "Quest", "autoQuest", "autoQuestDesc")
 	addToggle(autoSection, "Boss", "autoBoss", "autoBossDesc")
 
+	if Gear.Ready then
+		local gearSection = FarmPage.Section(say("secGear"), "sparkles", "#30d158")
+		addToggle(gearSection, "LuckSwap", "luckSwap", "luckSwapDesc")
+		local percents = { "3%", "5%", "10%", "15%", "20%", "30%" }
+		addDropdown(gearSection, {
+			items = percents,
+			value = Options.LuckPercent .. "%",
+			callback = function(value)
+				Options.LuckPercent = tonumber((string.gsub(value, "%%", "")))
+			end,
+		}, "luckPercent")
+		local teams = Game.Store.Get("UnitTeams")
+		local count = math.min(10, 4 + (teams and tonumber(teams.Bought) or 0))
+		local slotNames = {}
+		for index = 1, math.max(count, Options.LuckSlot, Options.MainSlot) do
+			table.insert(slotNames, "Loadout " .. index)
+		end
+		for _, entry in ipairs({ { "LuckSlot", "luckSlot" }, { "MainSlot", "mainSlot" } }) do
+			addDropdown(gearSection, {
+				items = slotNames,
+				value = "Loadout " .. Options[entry[1]],
+				callback = function(value)
+					Options[entry[1]] = tonumber(string.match(value, "%d+"))
+				end,
+			}, entry[2])
+		end
+		addDropdown(gearSection, {
+			items = { "All", "Units" },
+			value = Options.LoadoutPart,
+			callback = function(value)
+				Options.LoadoutPart = value
+			end,
+		}, "loadoutPart", "loadoutPartDesc")
+	end
+
 	local RaidPage = UI.Page({ title = say("tabRaid"), icon = "castle", color = "#bf5af2" })
 	local InstanceStatus = addStatus(RaidPage.Section(say("status"), "activity", "#ff375f"), "Instance")
 	local raidSection = RaidPage.Section(say("tabRaid"), "castle", "#bf5af2")
+	local pickedModes = {}
+	for _, entry in ipairs(InstanceLabels) do
+		if table.find(Options.InstanceIds, InstanceByLabel[entry].id) then
+			table.insert(pickedModes, entry)
+		end
+	end
 	addDropdown(raidSection, {
 		items = InstanceLabels,
-		value = { InstanceLabels[1] },
+		value = pickedModes,
 		multi = true,
 		callback = function(selected)
 			local ids = {}
@@ -2838,19 +3202,40 @@ local function start()
 	addToggle(raidSection, "Instance", "autoRaid", "autoRaidDesc")
 	addToggle(raidSection, "Retry", "autoRetry", "autoRetryDesc")
 	addToggle(raidSection, "Private", "private", "privateDesc")
+	local leaveInput = raidSection:Input({
+		title = say("leaveStage"),
+		desc = say("leaveStageDesc"),
+		placeholder = "0",
+		callback = function(value)
+			local text = (string.gsub(value, "%s", ""))
+			if text == "" then
+				Options.LeaveStage = 0
+			elseif string.match(text, "^%d+$") then
+				Options.LeaveStage = math.min(tonumber(text), 100000)
+			end
+			return Options.LeaveStage > 0 and tostring(Options.LeaveStage) or ""
+		end,
+	})
+	leaveInput.Box.Text = Options.LeaveStage > 0 and tostring(Options.LeaveStage) or ""
 
 	local SummonPage = UI.Page({ title = say("tabSummon"), icon = "sparkles", color = "#ff375f" })
 	local SummonStatus = addStatus(SummonPage.Section(say("status"), "activity", "#ff375f"), "Summon")
 	local summonSection = SummonPage.Section(say("tabSummon"), "sparkles", "#ff375f")
+	local bannerValue = BannerLabels[1]
+	for entry, id in pairs(BannerByLabel) do
+		if id == Options.BannerId then
+			bannerValue = entry
+		end
+	end
 	addDropdown(summonSection, {
 		items = BannerLabels,
-		value = BannerLabels[1],
+		value = bannerValue,
 		callback = function(value)
 			Options.BannerId = BannerByLabel[value]
 			Stars.Refused = 0
 		end,
 	}, "banner")
-	summonSection:Input({
+	local keepInput = summonSection:Input({
 		title = say("keepYen"),
 		placeholder = "0",
 		callback = function(value)
@@ -2865,6 +3250,7 @@ local function start()
 			return Options.KeepYen > 0 and string.format("%.0f", Options.KeepYen) or ""
 		end,
 	})
+	keepInput.Box.Text = Options.KeepYen > 0 and string.format("%.0f", Options.KeepYen) or ""
 	addToggle(summonSection, "Summon", "autoStars", "autoStarsDesc")
 	if showcasePlay then
 		addToggle(summonSection, "SkipCutscene", "skipCutscene", "skipCutsceneDesc")
@@ -2940,13 +3326,30 @@ local function start()
 	generalSection:Dropdown({
 		title = "ภาษา / Language",
 		items = { "ไทย", "English" },
-		value = "ไทย",
+		value = Language == "en" and "English" or "ไทย",
 		callback = function(label)
 			Language = label == "English" and "en" or "th"
 			UI.Refresh()
 		end,
 	})
 	Toggles.AntiAfk = generalSection:Toggle({ title = say("antiAfk"), desc = say("antiAfkDesc"), value = State.AntiAfk, callback = setAntiAfk })
+	generalSection:Toggle({
+		title = say("saveConfig"),
+		desc = say(Save.Supported and "saveConfigDesc" or "saveUnsupported"),
+		value = Save.Supported and Save.Enabled,
+		callback = function(value)
+			if not Save.Supported then
+				return
+			end
+			Save.Enabled = value
+			Save.Last = nil
+			if value then
+				Save.Step()
+			else
+				Save.Write('{"Version":1,"Enabled":false}')
+			end
+		end,
+	})
 	generalSection:Text({ title = say("showHide"), desc = say("showHideDesc", Config.ToggleKey.Name) })
 	addButton(generalSection, "unload", "close", unload, true)
 
@@ -2980,6 +3383,13 @@ local function start()
 	loop(Stars.Step)
 	loop(Sell.Step)
 	loop(Auto.ReturnStep)
+	loop(Gear.Step)
+
+	if Save.Supported and Save.Enabled then
+		Save.Last = Save.Encode()
+	end
+	loop(Save.Step)
+	onUnload(Save.Step)
 
 	loop(function()
 		if State.Claim then
